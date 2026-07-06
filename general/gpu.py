@@ -322,11 +322,18 @@ class CGPUInfo:
         return -1.0
 
     def deviceGetPowerLimit(self, deviceHandle):
-        """Power management limit in watts. Falls back to default limit
-        when dynamic limit is unsupported (common on laptop GPUs)."""
+        """Power limit in watts. Fallback chain:
+        1. nvmlDeviceGetPowerManagementLimit (driver limit, may change via OC tools)
+        2. nvmlDeviceGetEnforcedPowerLimit (actual TGP, works on laptop GPUs)
+        3. nvmlDeviceGetPowerManagementDefaultLimit (base power, least useful)
+        """
         if self.pynvmlLoaded:
             try:
                 return self.pynvml.nvmlDeviceGetPowerManagementLimit(deviceHandle) / 1000.0
+            except Exception:
+                pass
+            try:
+                return self.pynvml.nvmlDeviceGetEnforcedPowerLimit(deviceHandle) / 1000.0
             except Exception:
                 pass
             try:
