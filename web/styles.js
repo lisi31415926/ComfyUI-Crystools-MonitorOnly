@@ -12,4 +12,8 @@ export var Colors;
     Colors["VRAM"] = "#176EC7";
     Colors["TEMP_START"] = "#00ff00";
     Colors["TEMP_END"] = "#ff0000";
+    Colors["POWER"] = "#FF8C00";
+    Colors["FAN"] = "#4682B4";
+    Colors["MEM_TEMP"] = "#FF4500";
 })(Colors || (Colors = {}));
+//# sourceMappingURL=styles.js.map

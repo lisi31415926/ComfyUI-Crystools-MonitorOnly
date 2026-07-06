@@ -13,4 +13,7 @@ export enum Colors {
   'VRAM' = '#176EC7',
   'TEMP_START' = '#00ff00',
   'TEMP_END' = '#ff0000',
+  'POWER' = '#FF8C00',
+  'FAN' = '#4682B4',
+  'MEM_TEMP' = '#FF4500',
 }

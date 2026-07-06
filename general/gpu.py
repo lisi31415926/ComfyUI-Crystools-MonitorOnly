@@ -7,6 +7,8 @@ import platform
 class CGPUInfo:
     """
     This class is responsible for getting information from GPU (ONLY).
+    Error recovery: per-metric fail counters replace permanent-disable booleans.
+    After FAIL_DISABLE consecutive errors the metric is suppressed for this session.
     """
     cuda = False
     pynvmlLoaded = False
@@ -17,10 +19,16 @@ class CGPUInfo:
     switchGPU = True
     switchVRAM = True
     switchTemperature = True
+    switchPower = True
+    switchFan = True
     gpus = []
-    gpusUtilization = []
-    gpusVRAM = []
-    gpusTemperature = []
+    gpusUtilization = []       # per-GPU user toggle
+    gpusVRAM = []               # per-GPU user toggle
+    gpusTemperature = []        # per-GPU user toggle
+    gpusPower = []              # per-GPU user toggle
+    gpusFan = []                # per-GPU user toggle
+    FAIL_DISABLE = 10           # consecutive failures before suppressing a metric
+    pollCount = 0
 
     def __init__(self):
         # Try to import pynvml for non-Jetson devices
@@ -50,6 +58,9 @@ class CGPUInfo:
         # Cache device handles - they are stable for the driver lifetime
         self.gpuHandles = []
 
+        # Per-GPU per-metric fail counters for error recovery
+        self.gpuFail = {}  # populated after cudaDevicesFound is known
+
         if self.anygpuLoaded:
             if self.deviceGetCount() > 0:
                 self.cudaDevicesFound = self.deviceGetCount()
@@ -69,6 +80,8 @@ class CGPUInfo:
                     self.gpusUtilization.append(True)
                     self.gpusVRAM.append(True)
                     self.gpusTemperature.append(True)
+                    self.gpusPower.append(True)
+                    self.gpusFan.append(True)
 
                 self.cuda = True
             else:
@@ -79,6 +92,16 @@ class CGPUInfo:
         self.cudaDevice = 'cpu' if self.torchDevice == 'cpu' else 'cuda'
         self.cudaAvailable = torch.cuda.is_available()
 
+        # Initialise per-metric fail counters per GPU
+        for i in range(self.cudaDevicesFound):
+            self.gpuFail[i] = {
+                'utilization': 0,
+                'vram': 0,
+                'temperature': 0,
+                'power': 0,
+                'fan': 0,
+            }
+
         if self.cuda and self.cudaAvailable and self.torchDevice == 'cpu':
             logger.warning('CUDA is available, but torch is using CPU.')
 
@@ -86,16 +109,35 @@ class CGPUInfo:
         logger.debug('Getting GPUs info...')
         return self.gpus
 
+    def _canQuery(self, idx, metric, userToggle):
+        """True if user wants this metric AND fail count is below threshold."""
+        return userToggle and self.gpuFail[idx][metric] < self.FAIL_DISABLE
+
+    def _recordFail(self, idx, metric):
+        self.gpuFail[idx][metric] += 1
+
+    def _recordOK(self, idx, metric):
+        self.gpuFail[idx][metric] = 0
+
     def getStatus(self):
         gpus = []
+        self.pollCount += 1
 
         if self.cudaDevice == 'cpu':
             gpus.append({
                 'gpu_utilization': -1,
                 'gpu_temperature': -1,
+                'gpu_temperature_memory': -1,
+                'gpu_temperature_hotspot': -1,
+                'gpu_power_usage': -1.0,
+                'gpu_power_limit': -1.0,
+                'gpu_power_percent': -1.0,
+                'gpu_fan_speed': -1,
                 'vram_total': -1,
                 'vram_used': -1,
                 'vram_used_percent': -1,
+                'thermal_throttle': -1,
+                'thermal_shutdown': -1,
             })
             return {
                 'device_type': 'cpu',
@@ -109,45 +151,87 @@ class CGPUInfo:
                 vramUsed = -1
                 vramTotal = -1
                 gpuTemperature = -1
+                gpuTemperatureMemory = -1
+                gpuTemperatureHotspot = -1
+                gpuPowerUsage = -1.0
+                gpuPowerLimit = -1.0
+                gpuPowerPercent = -1.0
+                gpuFanSpeed = -1
 
-                # Use cached handle instead of querying the driver each time
                 deviceHandle = self.gpuHandles[deviceIndex]
 
+                # Thermal thresholds from NVML (driver-reported limits)
+                thresholds = self.deviceGetTemperatureThresholds(deviceHandle)
+
                 # GPU Utilization
-                if self.switchGPU and self.gpusUtilization[deviceIndex]:
+                if self._canQuery(deviceIndex, 'utilization', self.switchGPU and self.gpusUtilization[deviceIndex]):
                     try:
                         gpuUtilization = self.deviceGetUtilizationRates(deviceHandle)
+                        self._recordOK(deviceIndex, 'utilization')
                     except Exception as e:
                         logger.error('Could not get GPU utilization. ' + str(e))
-                        logger.error('Monitor of GPU is turning off.')
-                        self.switchGPU = False
+                        self._recordFail(deviceIndex, 'utilization')
 
-                if self.switchVRAM and self.gpusVRAM[deviceIndex]:
+                # VRAM
+                if self._canQuery(deviceIndex, 'vram', self.switchVRAM and self.gpusVRAM[deviceIndex]):
                     try:
                         memory = self.deviceGetMemoryInfo(deviceHandle)
                         vramUsed = memory['used']
                         vramTotal = memory['total']
-
                         if vramTotal and vramTotal != 0:
                             vramPercent = vramUsed / vramTotal * 100
+                        self._recordOK(deviceIndex, 'vram')
                     except Exception as e:
                         logger.error('Could not get GPU memory info. ' + str(e))
-                        self.switchVRAM = False
+                        self._recordFail(deviceIndex, 'vram')
 
-                # Temperature
-                if self.switchTemperature and self.gpusTemperature[deviceIndex]:
+                # Temperature (multi-sensor: core edge + memory junction + hotspot)
+                if self._canQuery(deviceIndex, 'temperature', self.switchTemperature and self.gpusTemperature[deviceIndex]):
                     try:
-                        gpuTemperature = self.deviceGetTemperature(deviceHandle)
+                        temps = self.deviceGetTemperatures(deviceHandle)
+                        gpuTemperature = temps['gpu_core']
+                        gpuTemperatureMemory = temps['gpu_memory']
+                        gpuTemperatureHotspot = temps['gpu_hotspot']
+                        self._recordOK(deviceIndex, 'temperature')
                     except Exception as e:
-                        logger.error('Could not get GPU temperature. Turning off this feature. ' + str(e))
-                        self.switchTemperature = False
+                        logger.error('Could not get GPU temperature. ' + str(e))
+                        self._recordFail(deviceIndex, 'temperature')
+
+                # Power
+                if self._canQuery(deviceIndex, 'power', self.switchPower and self.gpusPower[deviceIndex]):
+                    try:
+                        gpuPowerUsage = self.deviceGetPowerUsage(deviceHandle)
+                        gpuPowerLimit = self.deviceGetPowerLimit(deviceHandle)
+                        if gpuPowerUsage > 0 and gpuPowerLimit > 0:
+                            gpuPowerPercent = gpuPowerUsage / gpuPowerLimit * 100.0
+                        self._recordOK(deviceIndex, 'power')
+                    except Exception as e:
+                        logger.error('Could not get GPU power. ' + str(e))
+                        self._recordFail(deviceIndex, 'power')
+
+                # Fan speed
+                if self._canQuery(deviceIndex, 'fan', self.switchFan and self.gpusFan[deviceIndex]):
+                    try:
+                        gpuFanSpeed = self.deviceGetFanSpeed(deviceHandle)
+                        self._recordOK(deviceIndex, 'fan')
+                    except Exception as e:
+                        logger.error('Could not get GPU fan speed. ' + str(e))
+                        self._recordFail(deviceIndex, 'fan')
 
                 gpus.append({
                     'gpu_utilization': gpuUtilization,
                     'gpu_temperature': gpuTemperature,
+                    'gpu_temperature_memory': gpuTemperatureMemory,
+                    'gpu_temperature_hotspot': gpuTemperatureHotspot,
+                    'gpu_power_usage': gpuPowerUsage,
+                    'gpu_power_limit': gpuPowerLimit,
+                    'gpu_power_percent': gpuPowerPercent,
+                    'gpu_fan_speed': gpuFanSpeed,
                     'vram_total': vramTotal,
                     'vram_used': vramUsed,
                     'vram_used_percent': vramPercent,
+                    'thermal_throttle': thresholds['slowdown'],
+                    'thermal_shutdown': thresholds['shutdown'],
                 })
 
         return {
@@ -205,11 +289,81 @@ class CGPUInfo:
         else:
             return {'total': 1, 'used': 1}
 
+    def deviceGetTemperatures(self, deviceHandle):
+        """Return all available GPU thermal sensors.
+        Sensor index 0 = core edge (always present on NVIDIA).
+        Sensor index 1 = memory junction (Ampere+, e.g. RTX 30/40/50 series).
+        Sensor index 2 = hotspot (Ada Lovelace+, e.g. RTX 40/50 series).
+        Unavailable sensors remain -1.
+        """
+        result = {'gpu_core': -1, 'gpu_memory': -1, 'gpu_hotspot': -1}
+        if not self.pynvmlLoaded:
+            return result
+        sensor_map = {0: 'gpu_core', 1: 'gpu_memory', 2: 'gpu_hotspot'}
+        for idx, key in sensor_map.items():
+            try:
+                result[key] = self.pynvml.nvmlDeviceGetTemperature(deviceHandle, idx)
+            except Exception:
+                pass
+        return result
+
     def deviceGetTemperature(self, deviceHandle):
+        """Legacy: single core-edge sensor. Kept for backward compat."""
+        temps = self.deviceGetTemperatures(deviceHandle)
+        return temps['gpu_core']
+
+    def deviceGetPowerUsage(self, deviceHandle):
+        """Current power draw in watts. Returns -1 on failure."""
         if self.pynvmlLoaded:
-            return self.pynvml.nvmlDeviceGetTemperature(deviceHandle, self.pynvml.NVML_TEMPERATURE_GPU)
-        else:
-            return 0
+            try:
+                return self.pynvml.nvmlDeviceGetPowerUsage(deviceHandle) / 1000.0
+            except Exception:
+                return -1.0
+        return -1.0
+
+    def deviceGetPowerLimit(self, deviceHandle):
+        """Power management limit in watts. Falls back to default limit
+        when dynamic limit is unsupported (common on laptop GPUs)."""
+        if self.pynvmlLoaded:
+            try:
+                return self.pynvml.nvmlDeviceGetPowerManagementLimit(deviceHandle) / 1000.0
+            except Exception:
+                pass
+            try:
+                return self.pynvml.nvmlDeviceGetPowerManagementDefaultLimit(deviceHandle) / 1000.0
+            except Exception:
+                return -1.0
+        return -1.0
+
+    def deviceGetFanSpeed(self, deviceHandle):
+        """Fan speed in percent (0-100). Returns -1 on failure
+        or if the GPU has no fan (water-cooled / passive)."""
+        if self.pynvmlLoaded:
+            try:
+                return self.pynvml.nvmlDeviceGetFanSpeed(deviceHandle)
+            except Exception:
+                return -1
+        return -1
+
+    def deviceGetTemperatureThresholds(self, deviceHandle):
+        """Return NVML thermal limits: {slowdown, shutdown, mem_max} in C.
+        slowdown = throttling begins. shutdown = GPU powers off.
+        Returns -1 for unavailable thresholds (older GPUs/drivers).
+        """
+        result = {'slowdown': -1, 'shutdown': -1, 'mem_max': -1}
+        if not self.pynvmlLoaded:
+            return result
+        threshold_map = {
+            'slowdown': getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_SLOWDOWN', 1),
+            'shutdown': getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_GPU_MAX', 0),
+        }
+        for key, threshType in threshold_map.items():
+            try:
+                result[key] = self.pynvml.nvmlDeviceGetTemperatureThreshold(
+                    deviceHandle, threshType)
+            except Exception:
+                pass
+        return result
 
     def close(self):
         pass

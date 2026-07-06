@@ -20,6 +20,9 @@ export class MonitorUI extends ProgressBarUIBase {
     private monitorGPUSettings: TMonitorSettings[],
     private monitorVRAMSettings: TMonitorSettings[],
     private monitorTemperatureSettings: TMonitorSettings[],
+    private monitorPowerSettings: TMonitorSettings[],
+    private monitorFanSettings: TMonitorSettings[],
+    private monitorMemoryTempSettings: TMonitorSettings[],
     private currentRate: number,
     disableSmooth: boolean = false,
     numbersOnly: boolean = false,
@@ -73,6 +76,12 @@ export class MonitorUI extends ProgressBarUIBase {
         this.monitorVRAMSettings[index].htmlMonitorRef.style.order = '' + this.lastMonitor++;
         // @ts-ignore
         this.monitorTemperatureSettings[index].htmlMonitorRef.style.order = '' + this.lastMonitor++;
+        // @ts-ignore
+        if (this.monitorPowerSettings[index]) this.monitorPowerSettings[index].htmlMonitorRef.style.order = '' + this.lastMonitor++;
+        // @ts-ignore
+        if (this.monitorFanSettings[index]) this.monitorFanSettings[index].htmlMonitorRef.style.order = '' + this.lastMonitor++;
+        // @ts-ignore
+        if (this.monitorMemoryTempSettings[index]) this.monitorMemoryTempSettings[index].htmlMonitorRef.style.order = '' + this.lastMonitor++;
       });
       // @ts-ignore
       this.monitorHDDElement.htmlMonitorRef.style.order = '' + this.lastMonitor++;
@@ -90,13 +99,16 @@ export class MonitorUI extends ProgressBarUIBase {
   };
 
   private _flushDisplay = (): void => {
+    // If tab hidden, re-queue for next frame — keep _rafId alive so the
+    // event loop resumes rendering when the tab becomes visible again.
+    if (document.hidden) {
+      this._rafId = requestAnimationFrame(this._flushDisplay);
+      return;
+    }
+
     this._rafId = 0;
     const data = this._pendingData;
     if (!data) return;
-
-    // Skip all DOM writes when the tab is not visible — keep data so the
-    // next rAF after the tab becomes visible will use the latest snapshot.
-    if (document.hidden) return;
 
     this._pendingData = null;
     this._doUpdateDisplay(data);
@@ -115,65 +127,124 @@ export class MonitorUI extends ProgressBarUIBase {
     this.monitorGPUSettings.forEach((monitorSettings, index) => {
       if (data.gpus[index]) {
         const gpu = data.gpus[index];
-        if (gpu === undefined) {
-          // console.error('UpdateAllMonitors: no GPU data for index', index);
-          return;
-        }
-
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
         this.updateMonitor(monitorSettings, gpu.gpu_utilization);
-      } else {
-        // console.error('UpdateAllMonitors: no GPU data for index', index);
+        this._applyAlert(monitorSettings, alert?.gpu_temperature?.status);  // no dedicated gpu_util alert
       }
     });
 
     this.monitorVRAMSettings.forEach((monitorSettings, index) => {
       if (data.gpus[index]) {
         const gpu = data.gpus[index];
-        if (gpu === undefined) {
-          // console.error('UpdateAllMonitors: no GPU VRAM data for index', index);
-          return;
-        }
-
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
         this.updateMonitor(monitorSettings, gpu.vram_used_percent, gpu.vram_used, gpu.vram_total);
-      } else {
-        // console.error('UpdateAllMonitors: no GPU VRAM data for index', index);
+        this._applyAlert(monitorSettings, alert?.gpu_vram?.status);
       }
     });
 
     this.monitorTemperatureSettings.forEach((monitorSettings, index) => {
       if (data.gpus[index]) {
         const gpu = data.gpus[index];
-        if (gpu === undefined) {
-          // console.error('UpdateAllMonitors: no GPU VRAM data for index', index);
-          return;
-        }
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
 
-        this.updateMonitor(monitorSettings, gpu.gpu_temperature);
+        // Display the highest temperature among core/memory/hotspot for safety.
+        // Use ?? instead of || — a legitimate 0C reading must not become -1.
+        const maxTemp = Math.max(
+          gpu.gpu_temperature,
+          gpu.gpu_temperature_memory ?? -1,
+          gpu.gpu_temperature_hotspot ?? -1,
+        );
+        this.updateMonitor(monitorSettings, maxTemp, undefined, undefined, '°');
+        this._applyAlert(monitorSettings, alert?.gpu_temperature?.status);
+        // Tooltip: show all three sensor values so user knows what's hottest
+        if (monitorSettings.htmlMonitorRef) {
+          const det = [`Core:${gpu.gpu_temperature}°`, `Mem:${gpu.gpu_temperature_memory}°`, `Hot:${gpu.gpu_temperature_hotspot}°`];
+          monitorSettings.htmlMonitorRef.title = `${monitorSettings.monitorTitle || 'GPU'} Temp ${det.join(' / ')}`;
+        }
         if (!this._numbersOnly && monitorSettings.cssColorFinal && monitorSettings.htmlMonitorSliderRef) {
-          const tempFloored = Math.floor(gpu.gpu_temperature);
+          const tempFloored = Math.floor(maxTemp);
           if (monitorSettings._lastTempColor !== tempFloored) {
             monitorSettings._lastTempColor = tempFloored;
             monitorSettings.htmlMonitorSliderRef.style.backgroundColor =
-              `color-mix(in srgb, ${monitorSettings.cssColorFinal} ${tempFloored}%, ${monitorSettings.cssColor})`;
+              `color-mix(in srgb, ${monitorSettings.cssColorFinal} ${Math.min(tempFloored, 100)}%, ${monitorSettings.cssColor})`;
           }
         }
-      } else {
-        // console.error('UpdateAllMonitors: no GPU VRAM data for index', index);
+      }
+    });
+
+    this.monitorMemoryTempSettings.forEach((monitorSettings, index) => {
+      if (data.gpus[index]) {
+        const gpu = data.gpus[index];
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
+        this.updateMonitor(monitorSettings, gpu.gpu_temperature_memory, undefined, undefined, '°');
+        this._applyAlert(monitorSettings, alert?.gpu_memory_temp?.status);
+        if (!this._numbersOnly && monitorSettings.htmlMonitorSliderRef && gpu.gpu_temperature_memory >= 0) {
+          const t = Math.floor(gpu.gpu_temperature_memory);
+          const endColor = monitorSettings.cssColorFinal || '#ff0000';
+          const startColor = monitorSettings.cssColor || '#ff4500';
+          monitorSettings.htmlMonitorSliderRef.style.backgroundColor =
+            `color-mix(in srgb, ${endColor} ${Math.min(t, 100)}%, ${startColor})`;
+        }
+      }
+    });
+
+    this.monitorPowerSettings.forEach((monitorSettings, index) => {
+      if (data.gpus[index]) {
+        const gpu = data.gpus[index];
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
+        const pp = gpu.gpu_power_percent >= 0 ? gpu.gpu_power_percent : 0;
+        this.updateMonitor(monitorSettings, pp);
+        // Tooltip: show real wattage (formatBytes only works for VRAM)
+        if (monitorSettings.htmlMonitorRef && gpu.gpu_power_usage > 0) {
+          monitorSettings.htmlMonitorRef.title = `${monitorSettings.monitorTitle || 'GPU'} Power: ${gpu.gpu_power_usage.toFixed(1)}W / ${gpu.gpu_power_limit.toFixed(0)}W`;
+        }
+        this._applyAlert(monitorSettings, alert?.gpu_power?.status);
+      }
+    });
+
+    this.monitorFanSettings.forEach((monitorSettings, index) => {
+      if (data.gpus[index]) {
+        const gpu = data.gpus[index];
+        if (gpu === undefined) return;
+        const alert = data.alerts?.[index];
+        this.updateMonitor(monitorSettings, gpu.gpu_fan_speed);
+        this._applyAlert(monitorSettings, alert?.gpu_fan?.status);
       }
     });
   };
 
   // eslint-disable-next-line complexity
-  updateMonitor = (monitorSettings: TMonitorSettings, percent: number, used?: number, total?: number): void => {
+  updateMonitor = (monitorSettings: TMonitorSettings, percent: number, used?: number, total?: number, symbolOverride?: string): void => {
     if (!(monitorSettings.htmlMonitorSliderRef && monitorSettings.htmlMonitorLabelRef)) {
       return;
     }
 
     if (percent < 0) {
+      // Sensor unavailable: show '--' text, zero-width bar
+      if (monitorSettings.htmlMonitorLabelRef) {
+        monitorSettings.htmlMonitorLabelRef.textContent = '--';
+      }
+      if (monitorSettings.htmlMonitorRef) {
+        monitorSettings.htmlMonitorRef.title = monitorSettings.monitorTitle
+          ? monitorSettings.monitorTitle + ' — sensor unavailable (admin required)'
+          : 'Sensor unavailable (admin required)';
+      }
+      if (!this._numbersOnly && monitorSettings.htmlMonitorSliderRef) {
+        monitorSettings.htmlMonitorSliderRef.style.transform = 'scaleX(0)';
+      }
+      monitorSettings._lastPercent = undefined;
+      monitorSettings._lastUsed = undefined;
+      monitorSettings._lastTotal = undefined;
       return;
     }
 
     const flooredPercent = Math.floor(percent);
+    const sym = symbolOverride || monitorSettings.symbol;
     // Skip all DOM writes if nothing has changed
     if (monitorSettings._lastPercent === flooredPercent &&
         monitorSettings._lastUsed === used &&
@@ -185,27 +256,24 @@ export class MonitorUI extends ProgressBarUIBase {
     monitorSettings._lastTotal = total;
 
     const prefix = monitorSettings.monitorTitle ? monitorSettings.monitorTitle + ' - ' : '';
-    let title = `${flooredPercent}${monitorSettings.symbol}`;
+    let title = `${flooredPercent}${sym}`;
     let postfix = '';
 
     // Add max VRAM tracking for VRAM monitors
+    // Use monitorSettings.id as key — avoids RAM/HDD data polluting GPU 0's max
     if (used !== undefined && total !== undefined) {
-      // Extract GPU index from monitorTitle (assuming format "X: GPU Name")
-      const gpuIndex = parseInt(monitorSettings.monitorTitle?.split(':')[0] || '0');
+      const key = monitorSettings.id;
 
-      // Initialize max VRAM if not set or  glitch
-      if (!this.maxVRAMUsed[gpuIndex] || this.maxVRAMUsed[gpuIndex]! > total) {
-        this.maxVRAMUsed[gpuIndex] = 0;
+      if (!this.maxVRAMUsed[key] || this.maxVRAMUsed[key]! > total) {
+        this.maxVRAMUsed[key] = 0;
       }
 
-      // Update max VRAM if current usage is higher
-      if ( used > this.maxVRAMUsed[gpuIndex]!) {
-        this.maxVRAMUsed[gpuIndex] = used;
+      if (used > this.maxVRAMUsed[key]!) {
+        this.maxVRAMUsed[key] = used;
       }
 
       postfix = ` - ${formatBytes(used)} / ${formatBytes(total)}`;
-      // Add max VRAM to tooltip
-      postfix += ` Max: ${formatBytes(this.maxVRAMUsed[gpuIndex]!)}`;
+      postfix += ` Max: ${formatBytes(this.maxVRAMUsed[key]!)}`;
     }
 
     title = `${prefix}${title}${postfix}`;
@@ -213,7 +281,7 @@ export class MonitorUI extends ProgressBarUIBase {
     if (monitorSettings.htmlMonitorRef) {
       monitorSettings.htmlMonitorRef.title = title;
     }
-    monitorSettings.htmlMonitorLabelRef.textContent = `${flooredPercent}${monitorSettings.symbol}`;
+    monitorSettings.htmlMonitorLabelRef.textContent = `${flooredPercent}${sym}`;
 
     // Skip slider transform when in numbers-only mode — no compositor work for hidden elements
     if (!this._numbersOnly) {
@@ -233,6 +301,15 @@ export class MonitorUI extends ProgressBarUIBase {
       monitorSettings && this.updatedAnimationDuration(monitorSettings, value);
     });
     this.monitorTemperatureSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updatedAnimationDuration(monitorSettings, value);
+    });
+    this.monitorPowerSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updatedAnimationDuration(monitorSettings, value);
+    });
+    this.monitorFanSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updatedAnimationDuration(monitorSettings, value);
+    });
+    this.monitorMemoryTempSettings.forEach((monitorSettings) => {
       monitorSettings && this.updatedAnimationDuration(monitorSettings, value);
     });
   };
@@ -287,6 +364,9 @@ export class MonitorUI extends ProgressBarUIBase {
       ...this.monitorGPUSettings,
       ...this.monitorVRAMSettings,
       ...this.monitorTemperatureSettings,
+      ...this.monitorPowerSettings,
+      ...this.monitorFanSettings,
+      ...this.monitorMemoryTempSettings,
     ];
     for (const s of allSettings) {
       if (s) {
@@ -360,6 +440,17 @@ export class MonitorUI extends ProgressBarUIBase {
   showMonitor = (monitorSettings: TMonitorSettings, value: boolean): void => {
     if (monitorSettings.htmlMonitorRef) {
       monitorSettings.htmlMonitorRef.style.display = value ? 'flex' : 'none';
+    }
+  };
+
+  private _applyAlert = (monitorSettings: TMonitorSettings, status?: string): void => {
+    const ref = monitorSettings.htmlMonitorRef;
+    if (!ref) return;
+    ref.classList.remove('crysmonitor-alert-warn', 'crysmonitor-alert-crit');
+    if (status === 'warn') {
+      ref.classList.add('crysmonitor-alert-warn');
+    } else if (status === 'crit') {
+      ref.classList.add('crysmonitor-alert-crit');
     }
   };
 }

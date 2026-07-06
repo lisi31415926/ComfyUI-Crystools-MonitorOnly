@@ -22,6 +22,10 @@ class CrysMonitorMonitor {
   private monitorGPUSettings: TMonitorSettings[] = [];
   private monitorVRAMSettings: TMonitorSettings[] = [];
   private monitorTemperatureSettings: TMonitorSettings[] = [];
+  private monitorPowerSettings: TMonitorSettings[] = [];
+  private monitorFanSettings: TMonitorSettings[] = [];
+  private monitorMemoryTempSettings: TMonitorSettings[] = [];
+  private monitorDiskSettings: TMonitorSettings[] = [];
 
   private settingsDisableSmooth: TMonitorSettings = null!;
   private settingsNumbersOnly: TMonitorSettings = null!;
@@ -75,13 +79,19 @@ class CrysMonitorMonitor {
         const zeroGpu = {
           gpu_utilization: 0,
           gpu_temperature: 0,
+          gpu_temperature_memory: 0,
+          gpu_temperature_hotspot: 0,
+          gpu_power_usage: 0,
+          gpu_power_limit: 0,
+          gpu_power_percent: 0,
+          gpu_fan_speed: 0,
           vram_total: 0,
           vram_used: 0,
           vram_used_percent: 0,
         };
         const data = {
           cpu_utilization: 0,
-          device: 'cpu',
+          device_type: 'cpu',
 
           gpus: this.monitorGPUSettings.length > 0
             ? this.monitorGPUSettings.map(() => ({...zeroGpu}))
@@ -89,6 +99,7 @@ class CrysMonitorMonitor {
           hdd_total: 0,
           hdd_used: 0,
           hdd_used_percent: 0,
+          disks: [],
           ram_total: 0,
           ram_used: 0,
           ram_used_percent: 0,
@@ -264,8 +275,8 @@ class CrysMonitorMonitor {
       htmlMonitorLabelRef: undefined,
       cssColor: Colors.CPU,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServer({switchCPU: value});
+      onChange: (value: boolean): void => {
+        this.updateServer({switchCPU: value}).catch(e => console.error('CrysMonitor: CPU setting failed:', e));
         this.updateWidget(this.monitorCPUElement);
       },
     };
@@ -286,8 +297,8 @@ class CrysMonitorMonitor {
       htmlMonitorLabelRef: undefined,
       cssColor: Colors.RAM,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServer({switchRAM: value});
+      onChange: (value: boolean): void => {
+        this.updateServer({switchRAM: value}).catch(e => console.error('CrysMonitor: RAM setting failed:', e));
         this.updateWidget(this.monitorRAMElement);
       },
     };
@@ -313,8 +324,8 @@ class CrysMonitorMonitor {
       htmlMonitorLabelRef: undefined,
       cssColor: Colors.GPU,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServerGPU(index, {utilization: value});
+      onChange: (value: boolean): void => {
+        this.updateServerGPU(index, {utilization: value}).catch(e => console.error('CrysMonitor: GPU util setting failed:', e));
         this.updateWidget(monitorGPUNElement);
       },
     };
@@ -345,8 +356,8 @@ class CrysMonitorMonitor {
       htmlMonitorLabelRef: undefined,
       cssColor: Colors.VRAM,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServerGPU(index, {vram: value});
+      onChange: (value: boolean): void => {
+        this.updateServerGPU(index, {vram: value}).catch(e => console.error('CrysMonitor: VRAM setting failed:', e));
         this.updateWidget(monitorVRAMNElement);
       },
     };
@@ -378,8 +389,8 @@ class CrysMonitorMonitor {
       cssColor: Colors.TEMP_START,
       cssColorFinal: Colors.TEMP_END,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServerGPU(index, {temperature: value});
+      onChange: (value: boolean): void => {
+        this.updateServerGPU(index, {temperature: value}).catch(e => console.error('CrysMonitor: Temp setting failed:', e));
         this.updateWidget(monitorTemperatureNElement);
       },
     };
@@ -387,6 +398,101 @@ class CrysMonitorMonitor {
     this.monitorTemperatureSettings[index] = monitorTemperatureNElement;
     app.ui.settings.addSetting(this.monitorTemperatureSettings[index]);
     this.monitorUI.createDOMGPUMonitor(this.monitorTemperatureSettings[index]);
+  };
+
+  createSettingsGPUPower = (name: string, index: number, gpuCount: number): void => {
+    if (name === undefined || index === undefined) {
+      console.warn('getGPUsFromServer: name or index undefined', name, index);
+      return;
+    }
+
+    const monitorPowerNElement: TMonitorSettings = {
+      id: `CrysMonitor.ShowGpuPower${index}`,
+      name: gpuCount === 1 ? 'Power' : `Power (GPU ${index})`,
+      category: ['CrysMonitor', gpuCount === 1 ? `${this.menuPrefix} Show GPU` : `${this.menuPrefix} Show GPU ${index}`, 'Power'],
+      type: 'boolean',
+      label: gpuCount === 1 ? 'PWR' : `PWR${index}`,
+      symbol: '%',
+      monitorTitle: `${index}: ${name}`,
+      defaultValue: true,
+      htmlMonitorRef: undefined,
+      htmlMonitorSliderRef: undefined,
+      htmlMonitorLabelRef: undefined,
+      cssColor: Colors.POWER,
+      // @ts-ignore
+      onChange: (value: boolean): void => {
+        this.updateServerGPU(index, {power: value}).catch(e => console.error('CrysMonitor: Power setting failed:', e));
+        this.updateWidget(monitorPowerNElement);
+      },
+    };
+
+    this.monitorPowerSettings[index] = monitorPowerNElement;
+    app.ui.settings.addSetting(this.monitorPowerSettings[index]);
+    this.monitorUI.createDOMGPUMonitor(this.monitorPowerSettings[index]);
+  };
+
+  createSettingsGPUFan = (name: string, index: number, gpuCount: number): void => {
+    if (name === undefined || index === undefined) {
+      console.warn('getGPUsFromServer: name or index undefined', name, index);
+      return;
+    }
+
+    const monitorFanNElement: TMonitorSettings = {
+      id: `CrysMonitor.ShowGpuFan${index}`,
+      name: gpuCount === 1 ? 'Fan' : `Fan (GPU ${index})`,
+      category: ['CrysMonitor', gpuCount === 1 ? `${this.menuPrefix} Show GPU` : `${this.menuPrefix} Show GPU ${index}`, 'Fan'],
+      type: 'boolean',
+      label: gpuCount === 1 ? 'FAN' : `FAN${index}`,
+      symbol: '%',
+      monitorTitle: `${index}: ${name}`,
+      defaultValue: false,
+      htmlMonitorRef: undefined,
+      htmlMonitorSliderRef: undefined,
+      htmlMonitorLabelRef: undefined,
+      cssColor: Colors.FAN,
+      // @ts-ignore
+      onChange: (value: boolean): void => {
+        this.updateServerGPU(index, {fan: value}).catch(e => console.error('CrysMonitor: Fan setting failed:', e));
+        this.updateWidget(monitorFanNElement);
+      },
+    };
+
+    this.monitorFanSettings[index] = monitorFanNElement;
+    app.ui.settings.addSetting(this.monitorFanSettings[index]);
+    this.monitorUI.createDOMGPUMonitor(this.monitorFanSettings[index]);
+  };
+
+  createSettingsGPUMemoryTemp = (name: string, index: number, gpuCount: number): void => {
+    if (name === undefined || index === undefined) {
+      console.warn('getGPUsFromServer: name or index undefined', name, index);
+      return;
+    }
+
+    const monitorMemTempNElement: TMonitorSettings = {
+      id: `CrysMonitor.ShowGpuMemoryTemp${index}`,
+      name: gpuCount === 1 ? 'Memory Temperature' : `Memory Temp (GPU ${index})`,
+      category: ['CrysMonitor', gpuCount === 1 ? `${this.menuPrefix} Show GPU` : `${this.menuPrefix} Show GPU ${index}`, 'Memory Temperature'],
+      type: 'boolean',
+      label: gpuCount === 1 ? 'MTmp' : `MT${index}`,
+      symbol: '°',
+      monitorTitle: `${index}: ${name}`,
+      defaultValue: false,
+      htmlMonitorRef: undefined,
+      htmlMonitorSliderRef: undefined,
+      htmlMonitorLabelRef: undefined,
+      cssColor: Colors.TEMP_START,
+      cssColorFinal: Colors.MEM_TEMP,
+      // @ts-ignore
+      onChange: async(value: boolean): Promise<void> => {
+        // Frontend-only toggle: backend always reads all three temp sensors
+        // (core + memory + hotspot) together via deviceGetTemperatures().
+        this.updateWidget(monitorMemTempNElement);
+      },
+    };
+
+    this.monitorMemoryTempSettings[index] = monitorMemTempNElement;
+    app.ui.settings.addSetting(this.monitorMemoryTempSettings[index]);
+    this.monitorUI.createDOMGPUMonitor(this.monitorMemoryTempSettings[index]);
   };
 
   createSettingsHDD = (): void => {
@@ -405,8 +511,8 @@ class CrysMonitorMonitor {
       htmlMonitorLabelRef: undefined,
       cssColor: Colors.DISK,
       // @ts-ignore
-      onChange: async(value: boolean): Promise<void> => {
-        await this.updateServer({switchHDD: value});
+      onChange: (value: boolean): void => {
+        this.updateServer({switchHDD: value}).catch(e => console.error('CrysMonitor: HDD setting failed:', e));
         this.updateWidget(this.monitorHDDElement);
       },
     };
@@ -434,22 +540,31 @@ class CrysMonitorMonitor {
     app.ui.settings.addSetting(this.settingsMonitorWidth);
     app.ui.settings.addSetting(this.monitorRAMElement);
     app.ui.settings.addSetting(this.monitorCPUElement);
-
-    void this.getHDDsFromServer().then((data: string[]): void => {
-      // @ts-ignore
-      this.settingsHDD.options = data;
-      app.ui.settings.addSetting(this.settingsHDD);
-    });
     app.ui.settings.addSetting(this.monitorHDDElement);
 
-    void this.getGPUsFromServer().then((gpus: TGpuName[]): void => {
+    // Wait for both async fetches before calling finishedLoad()
+    Promise.all([
+      this.getHDDsFromServer(),
+      this.getGPUsFromServer(),
+    ]).then(([hdds, gpus]) => {
+      // @ts-ignore
+      this.settingsHDD.options = hdds;
+      app.ui.settings.addSetting(this.settingsHDD);
+
       for (const gpu of gpus) {
         const {name, index} = gpu;
         this.createSettingsGPUTemp(name, index, gpus.length);
+        this.createSettingsGPUMemoryTemp(name, index, gpus.length);
         this.createSettingsGPUVRAM(name, index, gpus.length);
         this.createSettingsGPUUsage(name, index, gpus.length);
+        this.createSettingsGPUPower(name, index, gpus.length);
+        this.createSettingsGPUFan(name, index, gpus.length);
       }
 
+      this.finishedLoad();
+    }).catch((error) => {
+      console.error('CrysMonitor: Failed to load GPU/HDD info from backend:', error);
+      // Still finish loading so basic monitors (CPU/RAM) render
       this.finishedLoad();
     });
   };
@@ -503,7 +618,18 @@ class CrysMonitorMonitor {
 
       case MenuDisplayOptions.Top:
       case MenuDisplayOptions.Bottom:
-        app.menu?.settingsGroup.element.before(this.crysmonitorButtonGroup);
+      default: {
+        const target = app.menu?.settingsGroup?.element;
+        if (target) {
+          target.before(this.crysmonitorButtonGroup);
+        } else {
+          console.error('CrysMonitor: app.menu.settingsGroup.element not found — monitor bar may be invisible.');
+          // Last-resort fallback: try queue-button or body
+          const fb = document.getElementById('queue-button') || document.body;
+          fb?.insertAdjacentElement?.('afterend', this.crysmonitorButtonGroup);
+        }
+        break;
+      }
     }
   };
 
@@ -519,6 +645,15 @@ class CrysMonitorMonitor {
       monitorSettings && this.updateWidget(monitorSettings);
     });
     this.monitorTemperatureSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updateWidget(monitorSettings);
+    });
+    this.monitorPowerSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updateWidget(monitorSettings);
+    });
+    this.monitorFanSettings.forEach((monitorSettings) => {
+      monitorSettings && this.updateWidget(monitorSettings);
+    });
+    this.monitorMemoryTempSettings.forEach((monitorSettings) => {
       monitorSettings && this.updateWidget(monitorSettings);
     });
   };
@@ -640,6 +775,9 @@ class CrysMonitorMonitor {
       this.monitorGPUSettings,
       this.monitorVRAMSettings,
       this.monitorTemperatureSettings,
+      this.monitorPowerSettings,
+      this.monitorFanSettings,
+      this.monitorMemoryTempSettings,
       currentRate,
       disableSmooth,
       numbersOnly,

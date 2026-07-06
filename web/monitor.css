@@ -169,3 +169,21 @@
     text-align: right;
   }
 }
+
+/* -- Alert states ------------------------------------------------------ */
+.crysmonitor-alert-warn {
+  outline: 2px solid #ff8c00 !important;
+  outline-offset: 1px;
+  box-shadow: 0 0 6px rgba(255, 140, 0, 0.5);
+}
+
+.crysmonitor-alert-crit {
+  outline: 2px solid #ff0000 !important;
+  outline-offset: 1px;
+  animation: crysmonitor-pulse 1s ease-in-out infinite;
+}
+
+@keyframes crysmonitor-pulse {
+  0%, 100% { box-shadow: 0 0 4px rgba(255, 0, 0, 0.4); }
+  50%      { box-shadow: 0 0 12px rgba(255, 0, 0, 0.9); }
+}

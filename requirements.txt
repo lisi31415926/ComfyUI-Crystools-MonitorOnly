@@ -1,1 +1,2 @@
 nvidia-ml-py
+pythonnet>=3.0
