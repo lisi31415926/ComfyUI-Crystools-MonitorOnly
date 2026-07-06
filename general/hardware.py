@@ -319,14 +319,18 @@ class CHardwareInfo:
         for gpu in getStatus['gpus']:
             gpuAlerts = {}
 
-            # GPU core temperature — use NVML SLOWDOWN if available, capped for laptop safety.
-            # RTX 5090 Laptop reports SLOWDOWN=100C but sustained >85C already degrades boost.
-            nvThrottle = gpu.get('thermal_throttle', -1)
-            if nvThrottle > 0:
-                coreCrit = min(nvThrottle, 95)      # cap: laptop SLOWDOWN=100 is too high
-                coreWarn = coreCrit - 10             # if crit=95, warn=85; if crit=83, warn=73
+            # GPU core temperature — prefer GPU_MAX (max safe operating temp) over
+            # SLOWDOWN (throttling start). On this RTX 5090 Laptop: GPU_MAX=89C, SLOWDOWN=100C.
+            gpuMax = gpu.get('thermal_gpu_max', -1)
+            nvSlowdown = gpu.get('thermal_throttle', -1)
+            if gpuMax > 0:
+                coreCrit = gpuMax                   # 89C on this GPU — driver-reported max safe
+                coreWarn = coreCrit - 10            # 79C — early warning for laptop cooling
+            elif nvSlowdown > 0:
+                coreCrit = min(nvSlowdown, 95)
+                coreWarn = coreCrit - 10
             else:
-                coreWarn, coreCrit = 85, 95          # fallback when NVML threshold unavailable
+                coreWarn, coreCrit = 85, 95
 
             coreAlert = _alertStatus(gpu['gpu_temperature'], coreWarn, coreCrit)
             # GDDR7 spec: throttle at ~95C, sensor 3 on this GPU = 89C potential mem limit

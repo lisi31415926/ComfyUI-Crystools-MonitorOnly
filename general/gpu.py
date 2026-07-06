@@ -138,6 +138,7 @@ class CGPUInfo:
                 'vram_used_percent': -1,
                 'thermal_throttle': -1,
                 'thermal_shutdown': -1,
+                'thermal_gpu_max': -1,
             })
             return {
                 'device_type': 'cpu',
@@ -232,6 +233,7 @@ class CGPUInfo:
                     'vram_used_percent': vramPercent,
                     'thermal_throttle': thresholds['slowdown'],
                     'thermal_shutdown': thresholds['shutdown'],
+                    'thermal_gpu_max': thresholds['gpu_max'],
                 })
 
         return {
@@ -353,21 +355,27 @@ class CGPUInfo:
         return -1
 
     def deviceGetTemperatureThresholds(self, deviceHandle):
-        """Return NVML thermal limits: {slowdown, shutdown, mem_max} in C.
-        slowdown = throttling begins. shutdown = GPU powers off.
-        Returns -1 for unavailable thresholds (older GPUs/drivers).
+        """Return NVML thermal limits in C. Unavailable thresholds = -1.
+        slowdown  = throttling begins (NVML_TEMPERATURE_THRESHOLD_SLOWDOWN).
+        shutdown  = GPU powers off (NVML_TEMPERATURE_THRESHOLD_SHUTDOWN).
+        gpu_max   = maximum safe operating temperature (NVML_TEMPERATURE_THRESHOLD_GPU_MAX).
+                    On laptop GPUs this is lower than slowdown and is the best alert threshold.
+        mem_max   = memory junction limit (NVML_TEMPERATURE_THRESHOLD_MEM_MAX).
         """
-        result = {'slowdown': -1, 'shutdown': -1, 'mem_max': -1}
+        result = {'slowdown': -1, 'shutdown': -1, 'gpu_max': -1, 'mem_max': -1}
         if not self.pynvmlLoaded:
             return result
         threshold_map = {
             'slowdown': getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_SLOWDOWN', 1),
-            'shutdown': getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_GPU_MAX', 0),
+            'shutdown': getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_SHUTDOWN', 0),
+            'gpu_max':  getattr(self.pynvml, 'NVML_TEMPERATURE_THRESHOLD_GPU_MAX', 3),
         }
         for key, threshType in threshold_map.items():
             try:
-                result[key] = self.pynvml.nvmlDeviceGetTemperatureThreshold(
+                val = self.pynvml.nvmlDeviceGetTemperatureThreshold(
                     deviceHandle, threshType)
+                if val > 0:
+                    result[key] = val
             except Exception:
                 pass
         return result

@@ -76,6 +76,7 @@ type TGpuStats = {
   vram_used_percent: number;
   thermal_throttle: number;
   thermal_shutdown: number;
+  thermal_gpu_max: number;
 }
 
 type TAlertStatus = 'ok' | 'warn' | 'crit' | 'na';
