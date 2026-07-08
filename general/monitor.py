@@ -3,6 +3,7 @@ import server
 import time
 import threading
 from .hardware import CHardwareInfo
+from .history import CMonitorHistory
 
 from ..core import logger
 
@@ -22,6 +23,7 @@ class CMonitor:
         self.hardwareInfo = CHardwareInfo(switchCPU, switchGPU, switchHDD, switchRAM, switchVRAM,
                                           switchPower, switchFan, switchMultiDisk,
                                           switchCpuTemp, switchVRM)
+        self.history = CMonitorHistory()
 
         self.startMonitor()
 
@@ -39,6 +41,7 @@ class CMonitor:
             data = self.hardwareInfo.getStatus()
             # logger.debug('data to send' + str(data))
             await self.send_message(data)
+            self.history.record(data)
             await asyncio.sleep(self.rate)
 
     def startMonitor(self):
@@ -54,6 +57,12 @@ class CMonitor:
 
         self.threadController.clear()
 
+        # Start history recorder (auto-detects GPU model / driver)
+        if not self.history.active:
+            gpuInfo = self.hardwareInfo.GPUInfo
+            gpuModel = gpuInfo.gpus[0]['name'] if gpuInfo.cuda and gpuInfo.gpus else ''
+            self.history.start(gpuModel, gpuInfo.driverVersion)
+
         if self.monitorThread is None or not self.monitorThread.is_alive():
             lock.acquire()
             self.monitorThread = threading.Thread(target=self.startMonitorLoop)
@@ -65,6 +74,7 @@ class CMonitor:
     def stopMonitor(self):
         logger.debug('Stopping monitor...')
         self.threadController.set()
+        self.history.stop()
 
 
 cmonitor = CMonitor(1, True, True, True, True, True, True, True, True, True, True)

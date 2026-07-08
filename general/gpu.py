@@ -180,7 +180,7 @@ class CGPUInfo:
                         vramUsed = memory['used']
                         vramTotal = memory['total']
                         if vramTotal and vramTotal != 0:
-                            vramPercent = vramUsed / vramTotal * 100
+                            vramPercent = round(vramUsed / vramTotal * 100, 1)
                         self._recordOK(deviceIndex, 'vram')
                     except Exception as e:
                         logger.error('Could not get GPU memory info. ' + str(e))
@@ -277,6 +277,11 @@ class CGPUInfo:
             return f'NVIDIA Driver: {self.pynvml.nvmlSystemGetDriverVersion()}'
         else:
             return 'Driver unknown'
+
+    @property
+    def driverVersion(self):
+        """Human-readable driver string for metadata/logging."""
+        return self.systemGetDriverVersion()
 
     def deviceGetUtilizationRates(self, deviceHandle):
         if self.pynvmlLoaded:

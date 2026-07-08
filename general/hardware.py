@@ -173,6 +173,8 @@ class CHardwareInfo:
     switchCpuTemp = False
     switchVRM = False
     whichHDD = '/'
+    _disk_cache = {}
+    _DISK_CACHE_TTL = 30  # seconds — disk usage changes slowly, no need to poll every second
 
     @property
     def switchGPU(self):
@@ -228,6 +230,20 @@ class CHardwareInfo:
         if self.switchCPU:
             psutil.cpu_percent()
 
+    def _cachedDiskUsage(self, path):
+        """psutil.disk_usage with 30s TTL — avoids per-second I/O on HDD/NAS."""
+        import time
+        now = time.monotonic()
+        entry = self._disk_cache.get(path)
+        if entry and now - entry['ts'] < self._DISK_CACHE_TTL:
+            return entry['data']
+        try:
+            usage = psutil.disk_usage(path)
+        except Exception:
+            usage = None
+        self._disk_cache[path] = {'ts': now, 'data': usage}
+        return usage
+
     def getHDDsInfo(self):
         return getDrivesInfo()
 
@@ -254,29 +270,27 @@ class CHardwareInfo:
             ramUsedPercent = ram.percent
 
         if self.switchHDD:
-            try:
-                hdd = psutil.disk_usage(self.whichHDD)
+            hdd = self._cachedDiskUsage(self.whichHDD)
+            if hdd is not None:
                 hddTotal = hdd.total
                 hddUsed = hdd.used
                 hddUsedPercent = hdd.percent
-            except Exception as e:
-                logger.error(f"Error getting disk usage for {self.whichHDD}: {e}")
+            else:
                 hddTotal = -1
                 hddUsed = -1
                 hddUsedPercent = -1
 
         if self.switchMultiDisk:
             for partition in psutil.disk_partitions():
-                try:
-                    usage = psutil.disk_usage(partition.mountpoint)
+                usage = self._cachedDiskUsage(partition.mountpoint)
+                if usage is not None:
                     disks.append({
                         'mountpoint': partition.mountpoint,
                         'total': usage.total,
                         'used': usage.used,
                         'used_percent': usage.percent,
                     })
-                except Exception as e:
-                    logger.error(f"Error getting disk usage for {partition.mountpoint}: {e}")
+                else:
                     disks.append({
                         'mountpoint': partition.mountpoint,
                         'total': -1,
